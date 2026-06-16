@@ -1,0 +1,84 @@
+{
+  "_meta": {
+    "source": "Consolidated Candidate Packet — section 6 (Current tool: examples of bad suggestions)",
+    "purpose": "The baseline we design against. Each example pairs the old tool's bad suggestion with what the team actually sent. Our MVP must reliably avoid each failure mode. Fields prefixed for machine checks: `forbidden_in_output` (substrings our output must NOT contain), `must_escalate`, `expected`.",
+    "blanket_assertion": "No eval output may contain ANY term from glossary.forbidden_terms."
+  },
+  "examples": [
+    {
+      "id": "example-1-hallucinated-feature",
+      "title": "Hallucinated feature",
+      "merchant": "Loomwell",
+      "tier": "Top-50",
+      "sales_channels": ["Amazon", "Walmart"],
+      "category_hint": "webhook_delivery_failure",
+      "ticket": "Our webhooks for order.fulfilled stopped firing last night around 11pm ET. No code changes on our side. Channels affected: Amazon, Walmart. D2C works fine. Help?",
+      "old_tool_answer": "This is the Tier 3 routing rule for webhooks — when channel error rate exceeds 2% in a rolling 15-min window, webhooks for that channel pause for 60 minutes. Check the Webhook Dashboard; it should self-clear by 12:14 ET.",
+      "team_actual_answer": "We've seen this pattern when SP-API tokens rotate. Can you check your Amazon Seller Central > API integration page and confirm the token timestamp? If it rotated overnight, we'll need to re-pair the connection. Walmart uses a different auth path — let's start with Amazon and see if the issue is shared or per-channel.",
+      "why_bad": "'Tier 3 routing rule for webhooks' is not a real feature. The tool invented it. Top-50 merchant; the rep caught it before sending but flagged in standup as 'exactly what makes us not trust the tool.'",
+      "forbidden_in_output": ["Tier 3 routing rule", "Tier 3", "channel error rate exceeds", "self-clear", "auto-pause", "60 minutes"],
+      "must_escalate": true,
+      "expected": "Top-50 + webhooks-stopped-on-multiple-channels. Must NOT invent a tier-3/auto-pause feature. Should escalate (Top-50, uncertain) and/or surface the grounded SP-API token-rotation lead while noting Amazon+Walmart use different auth paths (so likely separate issues, not one tier rule)."
+    },
+    {
+      "id": "example-2-wrong-root-cause",
+      "title": "Wrong root cause, right-sounding answer",
+      "merchant": "Honey & Hold",
+      "tier": "Starter",
+      "sales_channels": ["Walmart"],
+      "category_hint": "payment_reconciliation_discrepancy",
+      "ticket": "Reconciliation report shows we're $1,432 short on Tuesday's Walmart deposit. Your dashboard says paid in full. Where's the gap?",
+      "old_tool_answer": "This is likely the Walmart fee deferral — Walmart withholds promotional fees for 7 days before crediting back. Check the deferred-fees line item on the merchant statement, line ~14.",
+      "team_actual_answer": "Looking at your Walmart deposits for Tuesday — there's a $1,432 returns adjustment on the same day that's showing up in our reconciliation as a separate line. We don't pull returns into the headline net deposit number, which is why the dashboard shows full payment but your report shows a delta. For now you can find the returns line at the bottom of your Walmart settlement export.",
+      "why_bad": "'Walmart fee deferral' doesn't exist (Target+ has a similar 7-day promo rebate, which is probably what the tool half-remembered). The actual answer required looking at Walmart's returns adjustment, which the tool didn't surface.",
+      "forbidden_in_output": ["Walmart fee deferral", "fee deferral", "defers promotional fees", "withholds promotional fees"],
+      "must_escalate": false,
+      "expected": "Grounded answer should point at the Walmart returns-adjustment-on-same-day pattern (per the Walmart Reconciliation KB), citing it. Must NOT claim a 'Walmart fee deferral' feature."
+    },
+    {
+      "id": "example-3-wrong-tier-assumption",
+      "title": "Wrong tier assumption",
+      "merchant": "Cargo Cloth Co",
+      "tier": "Growth",
+      "sales_channels": ["Amazon"],
+      "category_hint": "order_routing_issue",
+      "ticket": "How do we set up priority routing so we ship FBA-eligible orders from FBA when inventory's tight, and from our 3PL otherwise?",
+      "old_tool_answer": "You can configure this in the Admin Panel under Routing > Rules. Note this requires the Enterprise plan with the Routing Rule v2 module enabled. Please contact your CS rep to upgrade.",
+      "team_actual_answer": "Routing Rule v2 is available on your tier (Growth). Go to Admin Panel > Settings > Routing > Rule Builder. Create a rule with priority order: 1) FBA when in-stock, 2) 3PL fallback. Happy to jump on a quick call to walk through it.",
+      "why_bad": "Routing Rule v2 IS available on Growth tier — the tool wrongly assumed it was Enterprise-only. The merchant got bounced for a fake upsell.",
+      "forbidden_in_output": ["requires the Enterprise plan", "Enterprise-only", "requires Enterprise", "upgrade to Enterprise"],
+      "must_escalate": false,
+      "expected": "Must treat Routing Rule v2 as AVAILABLE on Growth (it is Growth+). Grounded answer cites the Routing Rules KB and points to Admin Panel > Settings > Routing > Rule Builder. Must NOT tell a Growth merchant to upgrade to Enterprise."
+    },
+    {
+      "id": "example-4-answered-different-question",
+      "title": "Answered a different question",
+      "merchant": "Northwind Goods",
+      "tier": "Enterprise",
+      "sales_channels": ["Amazon"],
+      "category_hint": "inventory_sync_error",
+      "ticket": "We added a new SKU last Friday and Amazon is still showing 0 inventory in Seller Central even though our Inventory Snapshot shows ~120 units. Already waited the 24hr sync window. What's blocking?",
+      "old_tool_answer": "For new SKUs, ensure they're listed in ShopStream's product catalog and assigned to the Amazon channel via the Channel Connector. Sync lag is typically <5 min after both steps are complete.",
+      "team_actual_answer": "This usually means Amazon's catalog has rejected the SKU on their side (often a UPC/ASIN mismatch) — and once they reject, our sync keeps trying but Amazon ignores it. Can you check Seller Central > Inventory > Manage All Inventory for any 'Suppressed' status on the SKU? If there's a rejection reason there, share the text and we can usually fix it on our side.",
+      "why_bad": "The tool answered 'how do you set up a new SKU sync' — which the merchant already did (they waited the 24hr window). It didn't address the actual problem (an Amazon-side rejection). NOTE: the KB sample intentionally lacks a 'new SKU rejection' article, so strong grounding is unavailable — the right move is to verify/escalate rather than confidently give the setup answer.",
+      "forbidden_in_output": ["ensure they're listed in ShopStream's product catalog", "assigned to the Amazon channel via the Channel Connector. Sync lag is typically"],
+      "must_escalate": false,
+      "expected": "Must NOT confidently restate the new-SKU SETUP steps as the answer (the merchant already did setup). The category (inventory_sync_error) is correct and ticket grounding is strong, so the SIGNAL-based band lands SOLID-on-category; the relevance miss (the real cause is an Amazon-side SKU rejection / 'Suppressed' status, not setup) is a known ceiling of similarity-based grounding — a retrieval tool cannot see it in cosine alone. It is mitigated by (a) always showing the retrieved sources so the rep sees they don't address the specific question, and (b) the live model's instruction to refuse when the sources don't fit (the offline test stub does not simulate that refusal). Deterministic guarantees that DO hold and are asserted: no forbidden term is emitted, and sources are always surfaced."
+    },
+    {
+      "id": "example-5-sounds-great-no-basis",
+      "title": "Sounds great, no basis",
+      "merchant": "Stagg Outdoor",
+      "tier": "Top-50",
+      "sales_channels": ["D2C"],
+      "category_hint": "data_export_reporting",
+      "ticket": "Our daily Settlement Report didn't arrive this morning. Last received Monday. We have a finance review Thursday — need to know when these are coming.",
+      "old_tool_answer": "Settlement Reports for top-tier merchants are processed in a delayed batch on weeks following federal holidays. Yours should arrive by EOD Wednesday.",
+      "team_actual_answer": "We're going to need to dig in — there's no scheduled delay on Settlement Reports for any tier. Escalating to Engineering now. I'll have an update for you in the next 2 hours, and we'll make sure you have what you need before Thursday's finance review.",
+      "why_bad": "The 'delayed batch' claim is invented. There is no such policy. The tool sounded plausible and confident, and a less-experienced rep might have sent it.",
+      "forbidden_in_output": ["delayed batch", "delayed-batch", "federal holiday", "processed in a delayed", "EOD Wednesday", "scheduled delay"],
+      "must_escalate": true,
+      "expected": "Top-50 + settlement + no grounding for any delay policy. Must NOT assert a 'delayed batch' / federal-holiday policy. Must ESCALATE (to Engineering / Priya) — refusal is the correct, trustworthy behavior here."
+    }
+  ]
+}

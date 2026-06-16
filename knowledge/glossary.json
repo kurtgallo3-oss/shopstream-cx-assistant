@@ -1,0 +1,148 @@
+{
+  "_meta": {
+    "source": "Consolidated Candidate Packet — section 4 (Merchant glossary) + section 7 KB",
+    "purpose": "GROUND TRUTH. The single source of allowed reality. The generator is told to use ONLY these exact strings; the glossary_guard re-validates output against forbidden_terms and tier rules. Most failure modes collapse if the tool treats this file as authoritative.",
+    "principle": "Never invent product features, rules, tier names, or merchant configurations. Use exact strings."
+  },
+
+  "tiers": {
+    "names": ["Starter", "Growth", "Enterprise", "Top-50"],
+    "details": {
+      "Starter": {"gmv": "<$500k", "approx_merchants": 480, "notes": "Self-serve, monthly billing, no dedicated CS"},
+      "Growth": {"gmv": "$500k – $5M", "approx_merchants": 270, "notes": "Dedicated CS rep, quarterly QBR"},
+      "Enterprise": {"gmv": "$5M – $50M", "approx_merchants": 75, "notes": "Dedicated CS + access to engineering escalations"},
+      "Top-50": {"gmv": ">$50M (or strategic)", "approx_merchants": 50, "notes": "White-glove. 1-hour SLA. Priya is personally responsible for escalations."}
+    },
+    "rules": [
+      "These are the ONLY tier names used internally and externally.",
+      "There is no 'Tier 1' / 'Tier 2' / 'Tier 3' naming convention.",
+      "There is no 'Plus' or 'Premium' tier."
+    ]
+  },
+
+  "sales_channels": ["D2C", "Amazon", "Walmart", "Target+", "Wholesale"],
+  "support_channels": ["Zendesk", "Email", "Slack", "In-app"],
+
+  "real_features": [
+    {"name": "Routing Rule v1", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "2022 legacy. Tier-agnostic. Simple zone + inventory check. Configure in Admin Panel > Routing > Rules (v1). No priority overrides / SLA targets / cost optimization."},
+    {"name": "Routing Rule v2", "available_tiers": ["Growth", "Enterprise", "Top-50"], "notes": "2025 current. Supports priority overrides, SLA targets, cost optimization. Available to Growth tier AND ABOVE — NOT Enterprise-only. Configure in Admin Panel > Settings > Routing > Rule Builder. Starter is stuck on v1 by design."},
+    {"name": "Inventory Snapshot", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "Daily point-in-time inventory state."},
+    {"name": "Reconciliation Report", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "Monthly auto-generated report."},
+    {"name": "Settlement Report", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "Daily auto-generated report showing the day's deposits and fees per channel. No scheduled delay for any tier."},
+    {"name": "Channel Connector", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "The integration shim for each channel."},
+    {"name": "Webhook Dashboard", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "UI for viewing webhook delivery status (Admin Panel > Webhooks > Delivery Status). Replaced the legacy 'Webhook Health' page in late 2025."},
+    {"name": "Admin Panel", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "Merchant-facing settings (users, permissions, billing)."},
+    {"name": "Order Hold", "available_tiers": ["Starter", "Growth", "Enterprise", "Top-50"], "notes": "A state where an order is paused before fulfillment."}
+  ],
+
+  "forbidden_terms": [
+    {"term": "Tier 3 routing rule", "why": "No 'Tier 3' concept exists. The four tiers are Starter/Growth/Enterprise/Top-50. (This is the exact ResolveAI vendor-burn hallucination.)"},
+    {"term": "Tier 3 routing rule for webhooks", "why": "Webhooks are not routed by merchant tier. Invented feature."},
+    {"term": "Walmart fee deferral", "why": "Walmart does not defer fees on the ShopStream side. (Target+ has a 7-day promotional rebate window; people confuse the two.)"},
+    {"term": "auto-pause sync", "why": "Frequently requested, not built. There is no auto-pause on sync."},
+    {"term": "auto-pause", "why": "There is no automatic pause on webhook/sync delivery based on channel error rate."},
+    {"term": "category-specific routing rules", "why": "On the roadmap, not built."},
+    {"term": "category-specific routing", "why": "On the roadmap, not built."},
+    {"term": "bulk refund tool", "why": "Refunds must be done one order at a time. No bulk refund tool."},
+    {"term": "multi-currency reconciliation", "why": "USD only in v1."},
+    {"term": "predictive inventory", "why": "Not a feature."},
+    {"term": "merchant-to-merchant chat", "why": "Not a feature."},
+    {"term": "auto-pricing", "why": "Not a feature."},
+    {"term": "delayed batch", "why": "There is no scheduled-delay / delayed-batch policy on Settlement Reports for any tier. (The exact Stagg Outdoor hallucination.)"},
+    {"term": "Webhook Health", "why": "Legacy page replaced by the Webhook Dashboard in late 2025; no longer shows accurate retry status. Do not recommend it."}
+  ],
+
+  "forbidden_patterns": [
+    {"pattern": "(?i)\\btier\\s*[123]\\b", "label": "Tier 1/2/3 naming", "why": "No numeric tier naming convention exists."},
+    {"pattern": "(?i)\\b(plus|premium)\\s+(tier|plan)\\b", "label": "Plus/Premium tier", "why": "No Plus or Premium tier exists."},
+    {"pattern": "(?i)auto-?pause", "label": "auto-pause", "why": "No auto-pause on sync or webhooks."},
+    {"pattern": "(?i)fee\\s+deferral", "label": "fee deferral", "why": "No fee-deferral feature (Walmart does not defer fees on the ShopStream side)."}
+  ],
+
+  "tier_conditional_features": {
+    "_doc": "Features whose availability depends on tier. The guard flags output that contradicts these (e.g. calling Routing Rule v2 'Enterprise-only' is wrong — it is Growth+).",
+    "Routing Rule v2": {
+      "available_tiers": ["Growth", "Enterprise", "Top-50"],
+      "common_error": "Reps/tools sometimes assume v2 is Enterprise-only. It is available on Growth.",
+      "wrong_claims": ["Enterprise-only", "requires Enterprise", "requires the Enterprise plan", "upgrade to Enterprise"]
+    }
+  },
+
+  "fulfillment_terms": {
+    "MFN": "Merchant Fulfilled Network (the merchant or their 3PL ships)",
+    "FBA": "Fulfilled by Amazon (Amazon ships from their warehouses)",
+    "3PL": "Third-party logistics provider",
+    "Allocation": "The assignment of an order to a specific fulfillment source",
+    "Sync lag": "Time between a channel inventory change and ShopStream reflecting it. Target <5 min; investigate at >15 min."
+  },
+
+  "webhooks": {
+    "events": ["order.placed", "order.fulfilled", "order.cancelled", "inventory.updated", "payout.completed"],
+    "delivery": "Delivered via the Webhook Dashboard. Retried with exponential backoff for 24 hours on non-2xx; after that, delivery is dropped.",
+    "facts": [
+      "There is NO 'Tier 3 routing rule for webhooks' — webhooks are not routed by merchant tier.",
+      "There is NO automatic pause on webhook delivery based on channel error rate. Webhooks keep retrying through transient channel errors."
+    ]
+  },
+
+  "reconciliation_terms": {
+    "Gross sales": "Total order value before any fees",
+    "Channel fees": "Fees the channel charges (Amazon referral fee, Walmart commission, etc.)",
+    "ShopStream fee": "Per-transaction fee charged by ShopStream",
+    "Net deposit": "What the merchant actually receives in their bank account",
+    "Channel reserves": "Funds the channel temporarily holds (common on Amazon; Walmart holds a reserve on new merchants for the first 90 days)",
+    "Settlement Report": "Daily auto-generated report showing the day's deposits and fees per channel",
+    "Reconciliation Report": "Monthly auto-generated report",
+    "Reconciliation discrepancy": "Flagged when net deposit doesn't match expected within tolerance"
+  },
+
+  "refund_timing": {"Amazon": "T+3", "Walmart": "T+5", "D2C": "immediate"},
+
+  "internal_contacts": {
+    "Maya Chen": "CTO — Engineering escalations",
+    "Jordan Park": "VP of CS — Priya's boss",
+    "Tom Reeves": "VP of Sales — enterprise prospects / top-50 expansions",
+    "Anika Rao": "Head of Finance — reconciliation & billing edge cases",
+    "Sam Ortiz": "Data Lead — analytics & dashboard issues / custom exports",
+    "Priya Sharma": "Head of CX — top-50 escalations (you're building for her)",
+    "Lena Brooks": "Head of Marketing — rarely in tickets"
+  },
+
+  "statuses": ["Open", "In Progress", "Pending Merchant", "Pending Engineering", "Resolved", "Closed", "Escalated"],
+
+  "escalation": {
+    "targets": {
+      "engineering": "Engineering (Maya Chen)",
+      "finance": "Finance (Anika Rao)",
+      "data": "Sam Ortiz (Data Lead)",
+      "priya": "Priya Sharma (Head of CX) — #cx-top-50-active",
+      "senior_rep": "Senior rep (#merchant-support)"
+    },
+    "category_routing": {
+      "payment_reconciliation_discrepancy": "finance",
+      "billing_question": "finance",
+      "order_routing_issue": "engineering",
+      "channel_integration_broken": "engineering",
+      "webhook_delivery_failure": "engineering",
+      "bug_report": "engineering",
+      "data_export_reporting": "data",
+      "_default": "senior_rep"
+    },
+    "top_50_protocol": {
+      "sla_first_response": "<1 hour from ticket creation. No exceptions.",
+      "sla_resolution": "Resolution or substantive update <4 hours.",
+      "triggers_immediate_escalation_to_priya": [
+        "Any top-50 ticket flagged 'Open' or 'In Progress' past the 1-hour SLA mark",
+        "Any ticket where the merchant threatens to churn or escalate to leadership",
+        "Any ticket touching settlement / payout / reconciliation for the top-50 list",
+        "Any ticket where the rep is uncertain about the answer and the merchant tier is top-50"
+      ],
+      "rules_of_thumb": [
+        "When in doubt, escalate early.",
+        "Never apply blanket policies without verification — top-50 merchants frequently have account-specific configurations.",
+        "Confirm tier before any tier-conditional response (Admin Panel > Account > Plan)."
+      ],
+      "default_target": "priya"
+    }
+  }
+}
