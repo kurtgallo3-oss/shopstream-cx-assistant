@@ -28,6 +28,7 @@ from . import config
 from . import merchant as merchant_store
 from . import feedback
 from .confidence import assess
+from .corroborate import corroborate
 from .generate import generate_draft, AnthropicLLMClient, LLMClient
 from .glossary_guard import validate
 from .redact import redact, redaction_summary
@@ -242,6 +243,12 @@ def handle_ticket(
         or bool(draft.get("confirm_tier_first"))
     )
 
+    # Cross-reference: do OTHER retrieved sources confirm the source the draft cited?
+    corroboration = corroborate(
+        citations=draft.get("citations", []), sources=_ui_sources(retrieval),
+        merchant_history=own_history, senior_notes=senior,
+    )
+
     # Settlement/payout/reconciliation TOPIC — for top-50 these escalate per protocol even
     # if the category isn't financial (e.g. "Settlement Report didn't arrive" -> data_export).
     _settlement_kw = ("settlement", "payout", "reconcil", "deposit")
@@ -267,6 +274,12 @@ def handle_ticket(
     if any(f["rule"] == "top50_recon" for f in threshold_flags):
         band = "ESCALATE"
         conf["reasons"].append("Top-50 reconciliation over the threshold — escalate to Finance / Priya.")
+
+    # 5c) Corroboration — a SOLID claim resting on a single, uncorroborated source isn't
+    #     SOLID. If no other retrieved source confirms the cited one, cap at VERIFY.
+    if band == "SOLID" and corroboration["status"] != "corroborated":
+        band = "VERIFY"
+        conf["reasons"].append("Single-source — no other reference corroborates the cited claim yet; verify before sending.")
 
     # If we withheld the body (guard tripped twice), we are refusing -> ESCALATE.
     if body_withheld:
@@ -326,6 +339,7 @@ def handle_ticket(
         "senior_notes": senior_used,
         "clarify_question": clarify,
         "threshold_flags": threshold_flags,
+        "corroboration": corroboration,
         "accuracy": accuracy,
         "redaction": {"summary": redaction_summary(rmap), "count": len(rmap)},
         "guard": guard,

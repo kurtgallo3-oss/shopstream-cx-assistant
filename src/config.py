@@ -128,6 +128,10 @@ CONFIDENCE = {
     # KB staleness: a source older than this is flagged stale in the UI and, if it
     # is the *only* support, prevents SOLID. (Articles carry explicit stale flags too.)
     "stale_after_days": 270,      # ~9 months; matches the packet's stale KB articles
+    # Cross-reference / corroboration: another retrieved source confirms the cited one
+    # when their local-embedding cosine is at least this. Calibrated so same-claim sources
+    # confirm while off-topic neighbours don't. A SOLID claim must be corroborated.
+    "corroboration_min_sim": 0.45,
 }
 
 BANDS = ("SOLID", "VERIFY", "ESCALATE")

@@ -87,7 +87,8 @@ shells over `pipeline.handle_ticket()`.
 | `src/glossary_guard.py` | Deterministic defense against invented features / wrong tiers / fabricated policies. Used **twice** (see below). |
 | `src/generate.py` | Sources-only, cited draft generation behind a tiny `LLMClient` interface so tests inject a deterministic fake. Prompt now also carries the merchant's memory, their own past tickets (`[mem:…]`), and senior-rep notes (`[note:…]`, authoritative). The model is told to refuse with a checklist when sources are thin. |
 | `src/confidence.py` | Computes the SOLID/VERIFY/ESCALATE band from **signals only**. Pure and deterministic. |
-| `src/pipeline.py` | Orchestrates one ticket end-to-end (now keyed by `merchant_id`) and assembles the result, including merchant memory, senior notes, magnitude flags, and a clarify question. |
+| `src/corroborate.py` | Cross-reference: for each source the draft **cited**, counts how many *other* independent retrieved sources (past tickets, KB, senior notes, the merchant's own history) confirm the same claim — by local-embedding cosine ≥ `corroboration_min_sim`. On-box, deterministic, no extra API call. Cited = provenance; corroborated = trust. |
+| `src/pipeline.py` | Orchestrates one ticket end-to-end (now keyed by `merchant_id`) and assembles the result, including merchant memory, senior notes, magnitude flags, corroboration, and a clarify question. |
 | `src/feedback.py` | Passive, behavioral, append-only JSONL logging of the learning loop. No ratings, no surveys, no rep identity. Also computes **measured** per-category accuracy and accrues per-merchant learnings. |
 
 | Knowledge | Responsibility |
@@ -124,6 +125,10 @@ shells over `pipeline.handle_ticket()`.
   ┌──────────────┐  re-validate the OUTPUT against the glossary. On a
   │ GLOSSARY GUARD│  violation: regenerate once; if it still trips, withhold.
   └────┬─────────┘
+       ▼
+  ┌────────────┐  for each CITED source, count the OTHER independent
+  │ CORROBORATE│  retrieved sources that confirm the same claim (local
+  └────┬───────┘  cosine ≥ 0.45) — a single-source claim caps at VERIFY.
        ▼
   ┌────────────────────┐  band from signals: retrieval strength, corroboration,
   │ CONFIDENCE + MAGNITUDE│ category clarity, source agreement, glossary pass,
@@ -358,14 +363,38 @@ loosely-related tickets **~0.42–0.52**, and junk queries **~0.20**. The defaul
 follow:
 
 ```
-solid_min_top_sim   = 0.52    # need a strong nearest neighbour to be SOLID
-verify_min_top_sim  = 0.42    # below this, retrieval is too weak -> ESCALATE
-solid_min_mean_sim  = 0.45    # breadth of corroborating support for SOLID
-ambiguous_margin    = 0.04    # centroid top1-top2 below this -> ambiguous
-agreement_min_fraction = 0.5  # >=half of top-k must share the category
-stale_after_days    = 270     # ~9 months; matches the packet's stale KB articles
-top_k               = 5
+solid_min_top_sim     = 0.52    # need a strong nearest neighbour to be SOLID
+verify_min_top_sim    = 0.42    # below this, retrieval is too weak -> ESCALATE
+solid_min_mean_sim    = 0.45    # breadth of corroborating support for SOLID
+ambiguous_margin      = 0.04    # centroid top1-top2 below this -> ambiguous
+agreement_min_fraction = 0.5    # >=half of top-k must share the category
+corroboration_min_sim = 0.45    # another source confirms the cited one at/above this cosine
+stale_after_days      = 270     # ~9 months; matches the packet's stale KB articles
+top_k                 = 5
 ```
+
+**Cross-reference / corroboration.** Citing a source proves *where* a claim came
+from; it doesn't prove the claim is *right*. So after generation, for each source
+the draft actually **cited**, `corroborate()` counts how many **other independent**
+retrieved sources — similar past tickets, KB articles, senior-rep notes, and the
+merchant's own history — confirm the same claim, measured by **local-embedding
+cosine ≥ `corroboration_min_sim` (0.45)**. The distinction is the whole point:
+**"cited" is provenance; "corroborated" is trust.** It returns
+`{status: corroborated | single_source | none, count, by:[{id, type, score}], cited}`,
+and the Sources panel can show *how many independent references back each cited
+source up*.
+
+This runs **on-box and deterministically** — one extra local embedding pass over
+the already-retrieved sources, **no additional API call**, PII-safe. And it only
+ever **tightens**, never loosens: a SOLID claim that rests on a **single
+uncorroborated source** is capped at **VERIFY** ("verify before sending"), because
+one source agreeing with itself isn't agreement. Corroboration can lower a band
+but never raise one.
+
+Concretely: on **M-74880**, the draft's cited senior note is confirmed by **7
+independent past tickets** (cosine ~0.82), so it corroborates; an off-topic KB
+article is correctly **excluded** because it falls below the threshold. "Show your
+sources" now also means "and here's what backs them up."
 
 **The 5 baseline examples through the pipeline** (`python eval/run_eval.py`):
 
@@ -448,9 +477,9 @@ not omissions):**
 
 ## Tests
 
-`python -m pytest` — **61 tests, all passing with the LLM mocked (no API key).**
+`python -m pytest` — **68 tests, all passing with the LLM mocked (no API key).**
 (On a cold first run, one KB-dependent retrieval test skips until the embedding
-index is built, then passes; static collection always shows 61.)
+index is built, then passes; static collection always shows 68.)
 
 - `test_redact.py` — PII fixtures: emails/phones/tax-IDs/bank numbers scrubbed;
   SKUs/order#s/$amounts/channels/tiers preserved.

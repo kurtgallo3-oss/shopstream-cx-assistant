@@ -131,6 +131,17 @@ resolution into a tagged, citable note automatically — promoting tribal knowle
 into grounded sources from the same signals we already collect. All three stay
 **passive and identity-free**: still no ratings, no surveys, no rep field.
 
+One more v2 piece closes the gap between *showing* a source and *trusting* it.
+**Corroboration** (`corroborate.py`) turns citation into confirmation: for each
+source the draft cited, it counts how many *other* independent retrieved sources
+say the same thing (by local-embedding cosine, on-box, no extra API call), and
+caps an otherwise-SOLID claim at VERIFY when nothing else backs the cited source
+up. It is the deterministic backstop that makes "show your sources" also mean "and
+here's what corroborates them" — cited is provenance, corroborated is trust. The
+natural next step is an **LLM-judge or contradiction-detection layer** on top, to
+catch sources that are *topically* similar but actually *disagree* — something
+cosine alone can't see.
+
 **What it deliberately does NOT capture, and why that boundary is the point:** no
 star ratings, no thumbs, no "was this helpful?" surveys, and **no rep identity** —
 the log has no user field. Two reasons. First, friction: a rating prompt costs the

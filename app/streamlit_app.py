@@ -97,11 +97,14 @@ class OfflineGroundedStub:
     — the offline demo behaves like the tested contract, not a mock that papers over it.
     """
 
-    # First [note:…] / [mem:…] / [kb:…] / [ticket:…] / [field:…] id in the user prompt.
-    _CITE_RE = re.compile(r"\[(note|mem|kb|ticket|field):([^\]]+)\]")
+    # Prefer a real EVIDENCE source (note/mem/kb/ticket) so corroboration can cross-check it;
+    # fall back to a [field:…] only when no evidence source is present. (A real model cites
+    # the substantive source, not the merchant-tier field that happens to be listed first.)
+    _EVIDENCE_RE = re.compile(r"\[(note|mem|kb|ticket):([^\]]+)\]")
+    _FIELD_RE = re.compile(r"\[(field):([^\]]+)\]")
 
     def generate(self, *, system: str, user: str, max_tokens: int = 1024) -> str:
-        m = self._CITE_RE.search(user)
+        m = self._EVIDENCE_RE.search(user) or self._FIELD_RE.search(user)
         cite = f"{m.group(1)}:{m.group(2)}" if m else "field:merchant_tier"
         body = (
             "Based on the senior-rep note / similar past tickets / KB provided, here is a "
@@ -309,6 +312,44 @@ def redaction_caption(redaction: dict) -> str:
     return f"🔒 Scrubbed {count} PII {noun}{tail} before the API call."
 
 
+# Corroboration = cross-reference. "Cited" is provenance (what the draft drew on);
+# "corroborated" is trust (how many OTHER retrieved sources independently confirm the
+# same claim by local-embedding similarity). The more confirmations, the stronger.
+def corroboration_ids(corroboration: dict) -> dict:
+    """Map of confirming source id -> its corroboration score, for the references pane."""
+    return {b.get("id"): b.get("score") for b in (corroboration or {}).get("by", []) if b.get("id")}
+
+
+def corroboration_badge(corroboration: dict) -> dict | None:
+    """The suggestion-pane corroboration badge as {kind, text} (sentence-case), or None.
+
+    kind tints the chip via the existing `.ss-chip` modifiers: ok=green (confirmed),
+    warn=amber (single-source), neutral=muted (no citable claim). st-free so the smoke
+    test can exercise all three statuses without Streamlit. `kind` is None for an
+    unknown/empty status so the caller can skip rendering.
+    """
+    status = (corroboration or {}).get("status")
+    count = (corroboration or {}).get("count", 0) or 0
+    if status == "corroborated":
+        noun = "source" if count == 1 else "sources"
+        return {"kind": "ok", "text": f"✓ Cross-checked — confirmed by {count} {noun}"}
+    if status == "single_source":
+        return {"kind": "warn", "text": "⚠ Single-source — verify before sending"}
+    if status == "none":
+        return {"kind": "neutral", "text": "No citable claim to cross-check"}
+    return None
+
+
+def corroboration_caption(corroboration: dict) -> str:
+    """One-line 'confirmed by: …' caption listing the confirming source ids (no prefixes),
+    or '' when there's nothing to confirm. Trims the prefix so reps see the familiar id."""
+    ids = [b.get("id", "") for b in (corroboration or {}).get("by", []) if b.get("id")]
+    if not ids:
+        return ""
+    short = [i.split(":", 1)[1] if ":" in i else i for i in ids]
+    return "confirmed by: " + ", ".join(short)
+
+
 # =========================================================================== #
 # SECTION 2 — Streamlit UI. Everything below may use st.*; runs only under main().
 # =========================================================================== #
@@ -363,6 +404,8 @@ _CSS = """
 .ss-src-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .ss-usedtag{font-size:10px;font-weight:700;color:var(--hot-border);
   background:var(--hot-bg);border:1px solid var(--hot-border);border-radius:6px;padding:1px 6px;margin-left:6px}
+.ss-corrtag{font-size:10px;font-weight:700;color:var(--solid-fg);
+  background:var(--solid-bg);border:1px solid var(--solid-fg);border-radius:6px;padding:1px 6px;margin-left:6px}
 .ss-src-id{font-family:var(--ss-mono);font-weight:600;font-size:13px}
 .ss-src-title{font-weight:600;font-size:13px}
 .ss-src-meta{font-size:12px;color:var(--ss-hint);margin-top:3px}
@@ -545,6 +588,19 @@ def _render_suggestion(st, item: dict, result: dict) -> None:
         unsafe_allow_html=True,
     )
 
+    # Corroboration (cross-reference) — of the sources the draft CITED, how many OTHER
+    # retrieved sources independently confirm the same claim. The more, the better; a
+    # single-source claim already caps the band at VERIFY upstream — here we just show it.
+    badge = corroboration_badge(result.get("corroboration", {}))
+    if badge:
+        st.markdown(
+            f"<div style='margin-top:8px'>{_chip(badge['text'], badge['kind'])}</div>",
+            unsafe_allow_html=True,
+        )
+        caption = corroboration_caption(result.get("corroboration", {}))
+        if caption:
+            st.caption(caption)
+
     # Threshold flags (magnitude rules: large $ / top-50 recon) — loud warning chips.
     flags = result.get("threshold_flags", []) or []
     if flags:
@@ -677,12 +733,18 @@ def _render_actions(st, result: dict, ticket_id) -> None:
 # Pane 2 (bottom) — REFERENCES. Exactly what the suggestion was built from.
 # --------------------------------------------------------------------------- #
 def _src_card(*, card_id: str, title_html: str, meta_html: str, body: str,
-              used: bool, hot: bool) -> str:
+              used: bool, hot: bool, corroborates: bool = False, corr_score=None) -> str:
     """One reference card. `used` => cited (highlighted border + 'used' tag); `hot` =>
-    the user just clicked its citation chip (extra-strong highlight)."""
+    the user just clicked its citation chip (extra-strong highlight). `corroborates` =>
+    this source independently confirms a cited claim ('✓ corroborates' tag). A cited
+    source is provenance; a corroborating one is confirmation — so if a source is BOTH,
+    the cited ('used') tag wins and we suppress the corroborates tag."""
     cls = "ss-src used" if (used or hot) else "ss-src"
     style = " style='outline:2px solid var(--hot-border);outline-offset:1px'" if hot else ""
     tag = "<span class='ss-usedtag'>used in this answer</span>" if used else ""
+    if corroborates and not used:
+        sfx = f" {fmt_pct(corr_score)}" if corr_score is not None else ""
+        tag = f"<span class='ss-corrtag'>✓ corroborates{sfx}</span>"
     body_html = f"<div class='ss-src-body'>{_esc(body)}</div>" if body else ""
     return (
         f"<div class='{cls}' id='src-{_esc(card_id)}'{style}>"
@@ -698,6 +760,8 @@ def _render_references(st, result: dict) -> None:
                 unsafe_allow_html=True)
 
     cited = used_ids(result)
+    # id -> score for sources that independently CONFIRM a cited claim (cross-reference).
+    corr = corroboration_ids(result.get("corroboration", {}))
     hot = st.session_state.get("hot_cite")
     cards: list[str] = []
 
@@ -715,6 +779,7 @@ def _render_references(st, result: dict) -> None:
                 body=n.get("note", ""),
                 used=n.get("used") or cid in cited,
                 hot=(hot == cid),
+                corroborates=cid in corr, corr_score=corr.get(cid),
             ))
 
     sources = result.get("sources", {}) or {}
@@ -738,6 +803,7 @@ def _render_references(st, result: dict) -> None:
                 body=excerpt[:300] + ("…" if len(excerpt) > 300 else ""),
                 used=cid in cited,
                 hot=(hot == cid),
+                corroborates=cid in corr, corr_score=corr.get(cid),
             ))
 
     # 3) Similar past tickets (global corpus). id form: ticket:<id>.
@@ -759,6 +825,7 @@ def _render_references(st, result: dict) -> None:
                 body=("Resolved by: " + res[:240] + ("…" if len(res) > 240 else "")) if res else "",
                 used=cid in cited,
                 hot=(hot == cid),
+                corroborates=cid in corr, corr_score=corr.get(cid),
             ))
 
     # 4) THIS merchant's own history. id form: mem:<id>.
@@ -779,6 +846,7 @@ def _render_references(st, result: dict) -> None:
                 body=("Resolved by: " + res) if res else "",
                 used=cid in cited,
                 hot=(hot == cid),
+                corroborates=cid in corr, corr_score=corr.get(cid),
             ))
 
     if not cards:
