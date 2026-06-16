@@ -100,8 +100,12 @@ def validate(text: str, merchant_tier: str | None = None) -> dict:
                 pos = low.find(wrong.lower())
                 if pos == -1:
                     continue
-                window = low[max(0, pos - 18):pos]
-                if any(neg in window for neg in (" not ", "never", "n't", "no ")):
+                # Skip ONLY when a negation attaches DIRECTLY to the claim ("v2 is NOT
+                # Enterprise-only") — check the 1-2 words immediately before it, not a loose
+                # window, so a negation elsewhere in the sentence can't mask a real upsell
+                # (e.g. "is not on v1; it requires the Enterprise plan" must still flag).
+                prev_words = [w.strip(".,;:!?") for w in low[:pos].split()[-2:]]
+                if any(w in ("not", "never", "no", "cannot") or w.endswith("n't") for w in prev_words):
                     continue  # negated => the text is actually CORRECTING the myth
                 avail = ", ".join(spec.get("available_tiers", []))
                 violations.append({

@@ -61,6 +61,14 @@ def test_negated_tier_claim_is_not_flagged():
     assert out["ok"] is True
 
 
+def test_negation_elsewhere_does_not_mask_upsell():
+    # A negation attached to a DIFFERENT word must NOT excuse an asserted Enterprise upsell.
+    out = validate("Routing Rule v2 is not on v1; it requires the Enterprise plan, so upgrade.", merchant_tier="Growth")
+    assert out["ok"] is False
+    out2 = validate("Routing Rule v2 is no longer free; upgrade to Enterprise to use it.", merchant_tier="Growth")
+    assert out2["ok"] is False
+
+
 def test_feature_unavailable_on_tier_warns():
     # Starter cannot use Routing Rule v2 -> informational tier warning (not a hard block).
     out = validate("You can do this with Routing Rule v2.", merchant_tier="Starter")

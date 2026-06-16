@@ -79,3 +79,26 @@ relevance miss is a structural ceiling of similarity grounding, mitigated by alw
 
 Not done (intentionally, user's call): `git init` + first commit — gitignore proven correct but the
 repo isn't initialized (per "commit only when asked"). One-liner in the handoff.
+
+---
+
+## v2 — merchant memory + learning loop ("run everything")  ✅
+
+Built next-steps 1–6 in the real code (item 7 Zendesk = placeholder; inbox simulates ingestion):
+- [x] #1 merchant-scoped retrieval — `handle_ticket(merchant_id=...)` queries the merchant's own
+      history first (merchant.relevant_history). Data supports it (avg 10 tickets/merchant).
+- [x] #2 merchant profile store (single source of truth) — `merchant.py`, cached; tier/integration
+      known from history (not assumed); learnings derived.
+- [x] #3 clarify step — one short question only when a decision-changing fact (tier/category) is unknown.
+- [x] #4 senior-rep notes — `knowledge/senior_notes.json`, category-tagged, citable [note:], surfaced
+      by category (one note fills the Example-4 gap). Placeholder for auto-promotion.
+- [x] #5 measured accuracy + per-merchant learnings — `feedback.accuracy_by_category()` (distinct from
+      predicted confidence) + `log_learning()/learnings_for()`.
+- [x] #6 magnitude rules — `$5K → Finance`, top-50 recon → escalate (fixes the M-31161 $80k SOLID bug).
+- [x] guard fix: skip NEGATED tier-claims (a senior note saying "v2 is NOT Enterprise-only" no longer
+      false-trips the guard). New regression test.
+- [x] Streamlit rebuilt as the 3-pane cockpit; demo.html regenerated from the real pipeline.
+- [x] README + DECISIONS updated. **61 tests pass; eval 5/5.** Streamlit boots clean. Committed.
+
+Cut/placeholder (honest): live merchant-account/connector state (no API in data), real Zendesk
+integration, auto-promotion of notes, threshold auto-tuning — all documented as the remaining arc.
