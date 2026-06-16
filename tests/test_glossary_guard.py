@@ -55,6 +55,12 @@ def test_v2_on_growth_is_fine():
     assert out["tier_warnings"] == []
 
 
+def test_negated_tier_claim_is_not_flagged():
+    # A sentence that CORRECTS the myth ("v2 is NOT Enterprise-only") must not be withheld.
+    out = validate("Routing Rule v2 is not Enterprise-only — it's available on Growth and above.", merchant_tier="Growth")
+    assert out["ok"] is True
+
+
 def test_feature_unavailable_on_tier_warns():
     # Starter cannot use Routing Rule v2 -> informational tier warning (not a hard block).
     out = validate("You can do this with Routing Rule v2.", merchant_tier="Starter")

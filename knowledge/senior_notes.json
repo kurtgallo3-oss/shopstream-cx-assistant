@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "purpose": "Senior-rep solve notes — knowledge that usually lives in a senior rep's head, captured as short, category-tagged, citable notes. Surfaced to the rep alongside KB and past tickets so they don't have to escalate to get it.",
+    "placeholder": "Hand-seeded for the MVP. In production these are PROMOTED automatically: a resolution that a senior rep writes on an escalated ticket, or a draft the team accepts repeatedly, becomes a note here — tagged by category, kept short. Never contains a forbidden/glossary term.",
+    "fields": "id, category, tags, note, author_role, added"
+  },
+  "notes": [
+    {
+      "id": "sn-amazon-suppressed-sku",
+      "category": "inventory_sync_error",
+      "tags": ["amazon", "new-sku", "suppressed", "rejection"],
+      "note": "New SKU shows 0 on Amazon after the 24h window but Inventory Snapshot has stock = Amazon rejected the listing on their side (usually a UPC/ASIN mismatch). Our sync keeps retrying and Amazon ignores it. Have the merchant check Seller Central > Inventory > Manage All Inventory for a 'Suppressed' status and share the reason text.",
+      "author_role": "Senior rep",
+      "added": "2026-05-02"
+    },
+    {
+      "id": "sn-walmart-returns-adjustment",
+      "category": "payment_reconciliation_discrepancy",
+      "tags": ["walmart", "returns", "deposit", "paid-in-full"],
+      "note": "Walmart 'short deposit' while the dashboard shows paid-in-full is almost always a same-day returns adjustment Walmart nets from the deposit. Our reconciliation shows it as a separate line the dashboard headline doesn't. Point them to the returns line at the bottom of the Walmart settlement export. NOT a fee-deferral.",
+      "author_role": "Senior rep",
+      "added": "2026-04-18"
+    },
+    {
+      "id": "sn-routing-v2-growth",
+      "category": "order_routing_issue",
+      "tags": ["routing", "v2", "tier", "fba", "3pl"],
+      "note": "Routing Rule v2 (priority overrides, FBA-first with a 3PL fallback) is available on Growth and above — set it up in Admin Panel > Settings > Routing > Rule Builder. Growth merchants already have access; don't send them to a higher plan for it.",
+      "author_role": "Senior rep",
+      "added": "2026-03-11"
+    },
+    {
+      "id": "sn-amazon-token-rotation",
+      "category": "channel_integration_broken",
+      "tags": ["amazon", "sp-api", "overnight", "401", "auth"],
+      "note": "Amazon channel 'broke overnight' (401/Disconnected, other channels fine) = SP-API token rotated. Merchant re-pairs in Seller Central > API integration; takes <5 min. If Amazon AND Walmart both stopped, treat as two separate auth issues (different auth paths), not one cause.",
+      "author_role": "Senior rep",
+      "added": "2026-05-20"
+    },
+    {
+      "id": "sn-settlement-no-delay",
+      "category": "data_export_reporting",
+      "tags": ["settlement", "report", "missing", "escalate"],
+      "note": "There is NO scheduled delay or 'batch' policy on Settlement Reports for any tier. A missing report is a real problem — escalate to Engineering and give the merchant an explicit next-update time. Do not invent a delivery schedule.",
+      "author_role": "Senior rep",
+      "added": "2026-05-28"
+    },
+    {
+      "id": "sn-big-recon-finance",
+      "category": "payment_reconciliation_discrepancy",
+      "tags": ["reconciliation", "finance", "threshold", "anika"],
+      "note": "Any reconciliation gap over $5K gets looped to Anika (Finance) for verification regardless of the apparent cause — don't close it on a pattern match alone when the dollar amount is large.",
+      "author_role": "Senior rep",
+      "added": "2026-02-09"
+    },
+    {
+      "id": "sn-billing-gmv-tier",
+      "category": "billing_question",
+      "tags": ["billing", "invoice", "gmv", "tier-transition"],
+      "note": "Invoice jumped vs last month = usually a GMV tier transition mid-month plus the one-time platform fee for the new tier. Walk the line items; it's rarely a real billing bug. Real bugs go to Finance (Anika).",
+      "author_role": "Senior rep",
+      "added": "2026-01-22"
+    }
+  ]
+}

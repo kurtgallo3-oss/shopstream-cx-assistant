@@ -33,6 +33,12 @@ EVAL_EXAMPLES_PATH = KNOWLEDGE_DIR / "eval_examples.json"
 RUNTIME_DIR = ROOT / ".runtime"
 INDEX_CACHE_DIR = RUNTIME_DIR / "index_cache"
 FEEDBACK_LOG = RUNTIME_DIR / "feedback.jsonl"
+MERCHANT_CACHE = RUNTIME_DIR / "merchant_profiles.json"   # per-merchant profiles (built from tickets)
+
+# Senior-rep "solve notes" — knowledge that normally lives in a senior rep's head,
+# captured as short, category-tagged notes. Seeded by hand for the MVP (placeholder for a
+# capture flow that promotes accepted/escalated resolutions into notes over time).
+SENIOR_NOTES_PATH = KNOWLEDGE_DIR / "senior_notes.json"
 
 # ---------------------------------------------------------------------------
 # Models
@@ -125,6 +131,20 @@ CONFIDENCE = {
 }
 
 BANDS = ("SOLID", "VERIFY", "ESCALATE")
+
+# Magnitude rules — the tool matches on SIMILARITY, but money has thresholds that
+# similarity ignores (a recon ticket looks the same at $40 or $80k). These encode the
+# packet's dollar rules so a big-money ticket escalates even when retrieval is strong.
+MAGNITUDE = {
+    # Any reconciliation/billing gap above this loops Finance (Anika) regardless of cause.
+    "finance_review_usd": 5000,
+    # A reconciliation discrepancy above this for a top-50 merchant escalates immediately.
+    "top50_recon_usd": 1000,
+}
+
+# Categories whose answer often depends on the merchant's plan tier (drives the
+# one-question "confirm tier" clarify prompt when tier is unknown).
+# (Also defined behaviourally in pipeline.TIER_CONDITIONAL_CATEGORIES.)
 
 # Escalation routing targets (from the glossary's internal_contacts / escalation_rules).
 # Resolved at runtime from glossary.json; this is the fallback if a category is unmapped.

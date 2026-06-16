@@ -52,9 +52,15 @@ python eval/run_eval.py
 
 **Offline demo mode.** Both the app and the eval runner work with **no API key**.
 When `ANTHROPIC_API_KEY` is unset, draft generation falls back to a bundled
-grounded stub so the full flow — retrieval, redaction, glossary guard,
-confidence banding, sources panel — is demonstrable end-to-end. The key only
-swaps in the live model for the one generation step.
+grounded stub so the full flow — merchant memory, retrieval (KB + past tickets +
+senior notes), redaction, glossary guard, confidence + magnitude, sources panel —
+is demonstrable end-to-end. The key only swaps in the live model for the one
+generation step.
+
+> **First run builds two caches.** On the first ticket the tool embeds the corpus
+> (cached under `.runtime/index_cache/`) and builds the per-merchant profiles
+> (cached to `.runtime/merchant_profiles.json`, keyed by the tickets file). Both
+> reload instantly afterward and rebuild automatically when a source changes.
 
 > **Data is synthetic.** `data/tickets.csv` is a take-home dataset (3000 rows,
 > 12 columns: `ticket_id, merchant_id, merchant_tier, channel, sales_channel,
@@ -76,30 +82,40 @@ shells over `pipeline.handle_ticket()`.
 | `src/ingest.py` | Load + normalize `tickets.csv` and the markdown KB. Extracts the **merchant-only** turns from each conversation (we match question-to-question, not question-to-answer). Hand-rolled frontmatter parser; computes effective KB staleness. |
 | `src/embeddings.py` | Local `sentence-transformers` (`all-MiniLM-L6-v2`). L2-normalised vectors so a dot product *is* cosine. Disk-cached index keyed by a content hash of (tickets fingerprint + KB bytes + model name); re-embeds only when a source changes. |
 | `src/retrieve.py` | `classify_category()` (centroid cosine + top1−top2 margin) and `retrieve()` (top-k similar tickets + KB, each carrying a real id, score, and text, with staleness flags). |
+| `src/merchant.py` | Per-merchant memory: profiles built from the corpus (tier, channels, n_tickets, category mix, recent history, derived learnings), cached to `.runtime/merchant_profiles.json`. `relevant_history()` ranks the merchant's **own** past tickets by similarity (query their database first). Also loads the senior-rep notes. Live connector/config state is an explicit placeholder — nothing here calls an external service. |
 | `src/redact.py` | Scrubs identity/financial PII from any text **before** it crosses the API boundary. Preserves the operational entities an answer depends on. |
 | `src/glossary_guard.py` | Deterministic defense against invented features / wrong tiers / fabricated policies. Used **twice** (see below). |
-| `src/generate.py` | Sources-only, cited draft generation behind a tiny `LLMClient` interface so tests inject a deterministic fake. The model is told to refuse with a checklist when sources are thin. |
+| `src/generate.py` | Sources-only, cited draft generation behind a tiny `LLMClient` interface so tests inject a deterministic fake. Prompt now also carries the merchant's memory, their own past tickets (`[mem:…]`), and senior-rep notes (`[note:…]`, authoritative). The model is told to refuse with a checklist when sources are thin. |
 | `src/confidence.py` | Computes the SOLID/VERIFY/ESCALATE band from **signals only**. Pure and deterministic. |
-| `src/pipeline.py` | Orchestrates one ticket end-to-end and assembles the result. |
-| `src/feedback.py` | Passive, behavioral, append-only JSONL logging of the learning loop. No ratings, no surveys, no rep identity. |
+| `src/pipeline.py` | Orchestrates one ticket end-to-end (now keyed by `merchant_id`) and assembles the result, including merchant memory, senior notes, magnitude flags, and a clarify question. |
+| `src/feedback.py` | Passive, behavioral, append-only JSONL logging of the learning loop. No ratings, no surveys, no rep identity. Also computes **measured** per-category accuracy and accrues per-merchant learnings. |
+
+| Knowledge | Responsibility |
+|---|---|
+| `knowledge/glossary.json` | The single source of allowed reality: real tiers, real features and which tiers they exist on, known-hallucination forbidden terms, escalation routing. Drives both glossary-guard passes. |
+| `knowledge/senior_notes.json` | Hand-seeded senior-rep "solve notes" — the knowledge that usually lives in a senior rep's head — category-tagged and citable as `[note:sn-…]`. A placeholder for a capture flow that promotes accepted/escalated resolutions into notes automatically. |
 
 ### Request flow
 
 ```
-  ticket text
+  ticket text  (+ merchant_id, when known)
       │
       ▼
+  ┌──────────────┐  read THIS merchant's profile (tier/channels are KNOWN, not
+  │ MERCHANT MEM │  assumed) and rank their OWN past tickets by similarity
+  └──────┬───────┘  — query their database first.
+         ▼
   ┌─────────┐   centroid margin + similarity-weighted category vote over
   │ CLASSIFY│   nearest past tickets  →  the headline category
   └────┬────┘
        ▼
-  ┌─────────┐   top-k similar resolved tickets + KB articles (real ids,
-  │ RETRIEVE│   cosine scores, resolution text, staleness flags)
+  ┌─────────┐   top-k similar resolved tickets + KB articles + senior-rep
+  │ RETRIEVE│   notes for the category (real ids, cosine scores, staleness)
   └────┬────┘
        ▼
-  ┌─────────┐   scrub identity/financial PII — ONLY on the copy bound for
-  │ REDACT  │   the LLM (the rep still sees the original, local & useful)
-  └────┬────┘
+  ┌─────────┐   scrub identity/financial PII — ONLY on the copies bound for
+  │ REDACT  │   the LLM: ticket, retrieved snippets, AND the merchant's own
+  └────┬────┘   history (the rep still sees the originals, local & useful)
        ▼
   ┌─────────┐   sources-only, cited draft — OR an "insufficient context"
   │ GENERATE│   refusal with a checklist.  (the ONLY external call)
@@ -109,23 +125,107 @@ shells over `pipeline.handle_ticket()`.
   │ GLOSSARY GUARD│  violation: regenerate once; if it still trips, withhold.
   └────┬─────────┘
        ▼
-  ┌──────────┐   band from signals: retrieval strength, corroboration,
-  │ CONFIDENCE│  category clarity, source agreement, glossary pass, tier
-  └────┬─────┘   sufficiency, in-scope wedge, top-50 guard.
-       ▼
+  ┌────────────────────┐  band from signals: retrieval strength, corroboration,
+  │ CONFIDENCE + MAGNITUDE│ category clarity, source agreement, glossary pass,
+  └────┬───────────────┘  tier sufficiency, wedge, top-50 — THEN money rules
+       ▼                  (≥$5K → VERIFY; top-50 recon → ESCALATE).
   ┌─────────┐   draft + band + citations + the full sources panel (always
   │ ASSEMBLE│   shown) + escalation target + a grounded "what to check" list
-  └─────────┘
+  └─────────┘   + a one-question clarify prompt when a decision-changing fact
+                is unknown + predicted confidence + measured accuracy.
 ```
 
-**Why each step exists.** Classify so we can apply category-specific policy
-(wedge, tier-conditional, financial). Retrieve so every claim has evidence a rep
-can audit in seconds. Redact so raw merchant PII never crosses the boundary.
-Generate from sources only so the model can't draw on outside "knowledge." Guard
-the output because the model is never the last line of defense. Score from
-signals because a model that hallucinates a feature will also confidently rate
-itself sure. Always show sources so even a relevance failure the math can't catch
-is visible to the human.
+**Why each step exists.** Read the merchant's memory first so we *know* their
+tier and integration instead of assuming, and answer from their own history
+before the global corpus. Classify so we can apply category-specific policy
+(wedge, tier-conditional, financial). Retrieve — including senior-rep notes — so
+every claim has evidence a rep can audit in seconds. Redact so raw merchant PII
+never crosses the boundary. Generate from sources only so the model can't draw on
+outside "knowledge." Guard the output because the model is never the last line of
+defense. Score from signals because a model that hallucinates a feature will also
+confidently rate itself sure, then apply magnitude rules because money has
+thresholds similarity is blind to. Always show sources so even a relevance failure
+the math can't catch is visible to the human.
+
+---
+
+## Merchant memory (single source of truth)
+
+When the ticket carries a `merchant_id`, the tool stops guessing about the
+account and reads it. `src/merchant.py` builds one profile per merchant from the
+corpus (grouped by `merchant_id`): the tier (KNOWN, not assumed), the channels
+they're integrated on, ticket count, category mix, recent history, and a couple
+of short **derived learnings** (their top categories + a representative
+resolution). Profiles are cached to `.runtime/merchant_profiles.json`, keyed by
+the tickets file's mtime+size, so they **build on first run and reload instantly**
+after.
+
+- **Query their own database first.** `relevant_history()` embeds the merchant's
+  own past tickets locally and ranks them by cosine similarity to the incoming
+  ticket. Those resolutions go into the prompt as `[mem:T-…]` sources — so a
+  recurring issue on *this* account is answered from how *they* were helped last
+  time, before the global corpus is consulted.
+- **Tier is read, not assumed.** If the profile is present, the pipeline fills
+  `merchant_tier`/`sales_channel` from it. That removes a whole class of the old
+  tool's failure (assuming a tier and answering tier-conditionally on a guess).
+- **Live account state is an explicit placeholder.** Each profile carries an
+  `integration_note` that says so in as many words: live connector/config/balance
+  status would come from a ShopStream API in production. We label it rather than
+  invent it — fabricated live state is exactly the failure mode this tool exists
+  to avoid. Unknown merchants degrade gracefully (no profile, no history, the
+  global flow is unchanged).
+
+## Senior-rep notes
+
+The hardest gaps aren't in the KB — they're in a senior rep's head ("Amazon shows
+0 but Inventory Snapshot has stock = Amazon rejected the listing; check Seller
+Central for a *Suppressed* status"). `knowledge/senior_notes.json` captures that
+knowledge as short, **category-tagged, citable** notes. `retrieve` surfaces the
+notes for the resolved category and the prompt marks them **authoritative**
+(`[note:sn-…]`, "prefer these"). Like the glossary, a note never contains a
+forbidden term.
+
+This fills the Example-4 knowledge gap: the note `sn-amazon-suppressed-sku`
+(`inventory_sync_error`) supplies the "new SKU rejected by Amazon" answer that the
+KB deliberately lacks. That ticket classifies as `inventory_sync_error`, so the
+note now surfaces on it as a grounded, citable source where the tool previously
+had only a relevant-looking mismatch (see the Example-4 note under Confidence for
+the honest residual — a captured note is not a relevance *detector*).
+
+For the MVP the notes are hand-seeded. The intended next step is a **capture
+flow that promotes them automatically**: a resolution a senior rep writes on an
+escalated ticket, or a draft the team accepts repeatedly, gets distilled into a
+tagged note — turning the team's own solved tickets into reusable, citable
+knowledge instead of tribal memory.
+
+## Magnitude rules
+
+Retrieval matches on **similarity**, and a reconciliation ticket reads almost
+identically at $40 or $80,000 — but money has thresholds similarity is blind to.
+`config.MAGNITUDE` encodes the packet's dollar rules and the pipeline applies
+them *after* the signal-based band:
+
+- **`finance_review_usd = 5000`** — a reconciliation/billing gap at or above $5K
+  loops Finance (Anika) regardless of apparent cause, and **downgrades a SOLID
+  draft to VERIFY** so nobody closes a large discrepancy on a pattern-match alone.
+- **`top50_recon_usd = 1000`** — a reconciliation discrepancy at or above $1K for
+  a Top-50 merchant **forces ESCALATE** immediately.
+
+This is the fix for the kind of case that used to come back SOLID purely because
+a small-dollar look-alike scored a high cosine: the $92,104 / $12,639 Amazon
+reconciliation gap now trips the finance threshold and can no longer be sent as a
+confident draft (`tests/test_merchant.py::test_handle_ticket_with_merchant_memory`).
+
+## Clarify, don't assume
+
+When a decision-changing fact is genuinely unknown, the tool asks **one short
+question** instead of guessing — and only then. `_clarify_question()` returns a
+single prompt when the band is below SOLID *and* either the answer is
+tier-conditional with an unknown tier ("which plan tier is this merchant on?") or
+the category itself is ambiguous (low centroid margin). If the answer is already
+SOLID, or nothing decision-changing is missing, there's no question — the tool
+doesn't nag. This is the cooperative middle ground between answering on a guess
+and escalating outright.
 
 ---
 
@@ -213,6 +313,22 @@ signal.
 
 A band can only ever be moved *down* (more conservative), never up. A model
 refusal (`mode=insufficient`) can only make us more conservative, never less.
+The magnitude rules above run *after* this banding, and likewise only tighten it.
+
+**Predicted confidence vs. measured accuracy.** The result carries two distinct
+numbers, and they answer different questions:
+
+- **`confidence_score`** is a *prediction* — the retrieval strength (`top_sim`)
+  scaled to 0–100. It's how sure the tool is *before* anyone responds.
+- **`accuracy`** is the *measured outcome* — `feedback.accuracy_by_category()`
+  reads the passive behavioral log and reports, per category, the share of
+  responses the team accepted (`used_draft`/`edited_then_sent`) vs. escalated.
+  Escalate counts as a miss; accept/edit counts as right-enough. No one rates
+  anything; the accept/edit/escalate action *is* the label.
+
+Keeping them separate is the point: predicted confidence that doesn't match
+measured accuracy in a category is precisely the signal that a threshold needs
+retuning — the feedback loop checking the model's self-assurance against reality.
 
 **The glossary guard is used twice.** `knowledge/glossary.json` is the single
 source of allowed reality (the real tiers, the real features and which tiers they
@@ -261,16 +377,20 @@ top_k               = 5
 | 4 | Northwind (Enterprise, new-SKU) | 🟢 **SOLID** on category | the hardest case — see limitation below |
 | 5 | Stagg (Top-50, settlement) | 🔴 **ESCALATE** | weak retrieval + settlement + top-50; never asserts a "delayed batch" policy |
 
-**Honest limitation (Example 4).** This is an "answered a different question"
-relevance failure: the merchant already did new-SKU setup and is blocked by an
-Amazon-side rejection, but the KB deliberately lacks a "new SKU rejection"
-article. A retrieval-grounded tool cannot fully detect this from cosine
-similarity alone — the setup article *looks* relevant. We mitigate it two ways:
-the sources panel is **always** shown, so a rep sees the retrieved article
-doesn't actually match the question; and the model is instructed to refuse when
-the sources don't address the *specific* question. But this is a real ceiling of
-similarity-based grounding, and I'd rather state it plainly than pretend the band
-logic catches every relevance miss.
+**Example 4 (the "answered a different question" case) — what v2 changed.** The
+merchant already did new-SKU setup and is blocked by an Amazon-side rejection, but
+the *KB* deliberately lacks a "new SKU rejection" article, so the setup article
+*looks* relevant on cosine alone. v2 adds the missing knowledge as a senior-rep
+note: this ticket classifies as `inventory_sync_error`, and
+`sn-amazon-suppressed-sku` surfaces on it as an authoritative `[note:…]` source —
+so the tool now has a grounded answer for the case instead of a relevant-looking
+mismatch. The honest residual: that fix is a **captured note, not a detection
+mechanism** — pure similarity still can't *prove* a retrieved article addresses
+the specific question. So the original safeguards stay load-bearing: the sources
+panel is **always** shown so a rep can see a mismatch, and the model is instructed
+to refuse when the sources don't address the specific question. Plugging a known
+gap with a senior note is the right move; pretending cosine catches every
+relevance miss is not.
 
 ---
 
@@ -328,7 +448,9 @@ not omissions):**
 
 ## Tests
 
-`python -m pytest` — **47 tests, all passing with the LLM mocked (no API key).**
+`python -m pytest` — **61 tests, all passing with the LLM mocked (no API key).**
+(On a cold first run, one KB-dependent retrieval test skips until the embedding
+index is built, then passes; static collection always shows 61.)
 
 - `test_redact.py` — PII fixtures: emails/phones/tax-IDs/bank numbers scrubbed;
   SKUs/order#s/$amounts/channels/tiers preserved.
@@ -342,6 +464,11 @@ not omissions):**
   the full pipeline with two injected fakes (a well-behaved grounded model and an
   adversarial one that emits the exact old-tool hallucination), proving the guard
   + confidence layer suppress each failure mode.
+- `test_merchant.py` — merchant memory and the v2 additions: profiles built from
+  the corpus, own-history retrieval, senior notes tagged by category, the
+  magnitude flags (finance ≥$5K, top-50 recon), the clarify-question logic,
+  measured per-category accuracy, and an end-to-end merchant-scoped run where a
+  big-money reconciliation is kept out of SOLID.
 
 The Anthropic client sits behind an `LLMClient` `Protocol`, so the suite injects
 deterministic fakes and never needs a key or a network call.

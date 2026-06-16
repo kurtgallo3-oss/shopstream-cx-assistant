@@ -119,3 +119,54 @@ def summarize(events: list[dict] | None = None) -> dict:
         "escalation_rate": round(escalated / n, 3),
         "escalations_by_category": dict(sorted(by_cat_escalation.items(), key=lambda kv: -kv[1])),
     }
+
+
+# MEASURED accuracy (vs. predicted confidence). The tool predicts a confidence band; this
+# is the OUTCOME — did the team accept the answer or did they have to escalate? It accrues
+# from the same passive signals (accept/edit = right enough; escalate = the tool missed),
+# so we can report per-category accuracy without anyone rating anything.
+def accuracy_by_category(events: list[dict] | None = None) -> dict:
+    events = events if events is not None else load_events()
+    tally: dict[str, dict] = {}
+    for e in events:
+        a = e.get("action"); cat = e.get("category")
+        if not cat or a not in ("used_draft", "edited_then_sent", "escalated"):
+            continue
+        t = tally.setdefault(cat, {"hit": 0, "n": 0})
+        t["n"] += 1
+        if a != "escalated":
+            t["hit"] += 1
+    return {c: {"accuracy": round(v["hit"] / v["n"], 2), "n": v["n"]} for c, v in tally.items() if v["n"]}
+
+
+# Per-merchant learnings — short, ticket-tagged notes that accrue on an account so the next
+# rep starts ahead. Stored separately from interaction events. (The UI/ops promote these;
+# the loop keeps them short and tagged.)
+LEARNINGS_LOG = config.RUNTIME_DIR / "learnings.jsonl"
+
+
+def log_learning(*, merchant_id: str, ticket_id: str | None, category: str, learning: str) -> dict:
+    rec = {"ts": _now_iso(), "merchant_id": merchant_id, "ticket_id": ticket_id,
+           "category": category, "learning": learning.strip()[:200]}
+    LEARNINGS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(LEARNINGS_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+    return rec
+
+
+def learnings_for(merchant_id: str) -> list[dict]:
+    if not LEARNINGS_LOG.exists():
+        return []
+    out = []
+    with open(LEARNINGS_LOG, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                if rec.get("merchant_id") == merchant_id:
+                    out.append(rec)
+            except json.JSONDecodeError:
+                continue
+    return out

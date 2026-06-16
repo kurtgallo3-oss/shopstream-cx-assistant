@@ -77,8 +77,11 @@ features and policies.
 ABSOLUTE RULES:
 1. Use ONLY the information in the SOURCES provided in the user message. Do not use
    outside knowledge about ShopStream. If the sources don't support a claim, don't make it.
-2. Cite every factual claim inline using the source id, e.g. [ticket:T-100023], [kb:kb-...],
-   or [field:merchant_tier]. A sentence with a claim and no citation is a bug.
+2. Cite every factual claim inline using the source id. Valid sources:
+   [ticket:T-100023] (similar past ticket), [kb:kb-...] (knowledge base),
+   [note:sn-...] (senior-rep solve note — authoritative; prefer it when present),
+   [mem:T-...] (THIS merchant's own past ticket), or [field:merchant_tier].
+   A sentence with a claim and no citation is a bug.
 3. NEVER mention any product feature, rule, policy, or tier name that is not in this
    ALLOWED list. If you are tempted to reference something not here, that is a sign you
    are hallucinating — refuse instead.
@@ -103,13 +106,34 @@ Respond with ONLY a JSON object (no prose around it), with this exact shape:
 }}"""
 
 
-def _format_sources(retrieval: dict, merchant_tier: str | None, sales_channel: str | None) -> str:
+def _format_sources(retrieval: dict, merchant_tier: str | None, sales_channel: str | None,
+                    merchant_memory: dict | None = None, merchant_history: list | None = None,
+                    senior_notes: list | None = None) -> str:
     lines: list[str] = []
     # Provided merchant fields are themselves citable sources ([field:...]).
     lines.append("MERCHANT FIELDS:")
     lines.append(f"  [field:merchant_tier] = {merchant_tier or 'UNKNOWN'}")
     if sales_channel:
         lines.append(f"  [field:sales_channel] = {sales_channel}")
+
+    # This merchant's profile (their integration + history summary).
+    if merchant_memory:
+        lines.append("\nMERCHANT MEMORY (this account):")
+        lines.append(f"  tier={merchant_memory.get('tier')}, channels={', '.join(merchant_memory.get('channels', []))}, "
+                     f"past_tickets={merchant_memory.get('n_tickets')}")
+
+    # Senior-rep notes are authoritative — surface them first.
+    if senior_notes:
+        lines.append("\nSENIOR-REP NOTES (authoritative; prefer these):")
+        for n in senior_notes:
+            lines.append(f"  [note:{n['id']}] {n.get('note', '').strip()}")
+
+    # The merchant's OWN past tickets, queried from their history first.
+    if merchant_history:
+        lines.append("\nTHIS MERCHANT'S OWN PAST TICKETS:")
+        for m in merchant_history:
+            lines.append(f"  [mem:{m['id']}] (category={m.get('category')}, sim={m.get('score'):.2f})")
+            lines.append(f"    Resolution: {(m.get('resolution') or '').strip()[:280]}")
 
     kb = retrieval.get("kb", []) or []
     if kb:
@@ -133,12 +157,14 @@ def _format_sources(retrieval: dict, merchant_tier: str | None, sales_channel: s
 
 
 def build_user_prompt(ticket_text: str, retrieval: dict, category: str,
-                      merchant_tier: str | None, sales_channel: str | None) -> str:
+                      merchant_tier: str | None, sales_channel: str | None,
+                      merchant_memory: dict | None = None, merchant_history: list | None = None,
+                      senior_notes: list | None = None) -> str:
     return (
         f"MERCHANT TICKET (predicted category: {category}):\n"
         f"\"\"\"\n{ticket_text.strip()}\n\"\"\"\n\n"
         f"SOURCES (cite these by id; do not invent anything beyond them):\n"
-        f"{_format_sources(retrieval, merchant_tier, sales_channel)}\n\n"
+        f"{_format_sources(retrieval, merchant_tier, sales_channel, merchant_memory, merchant_history, senior_notes)}\n\n"
         f"Draft the reply now as the JSON object specified. Remember: cite every claim, "
         f"refuse if the sources don't actually address THIS merchant's question."
     )
@@ -182,6 +208,9 @@ def generate_draft(
     glossary: dict,
     merchant_tier: str | None = None,
     sales_channel: str | None = None,
+    merchant_memory: dict | None = None,
+    merchant_history: list | None = None,
+    senior_notes: list | None = None,
     llm: LLMClient | None = None,
     max_tokens: int = 1024,
     avoid_terms: list[str] | None = None,
@@ -193,7 +222,8 @@ def generate_draft(
     use it). The glossary guard still re-validates the second attempt regardless."""
     client = llm or AnthropicLLMClient()
     system = build_system_prompt(glossary)
-    user = build_user_prompt(ticket_text, retrieval, category, merchant_tier, sales_channel)
+    user = build_user_prompt(ticket_text, retrieval, category, merchant_tier, sales_channel,
+                             merchant_memory, merchant_history, senior_notes)
     if avoid_terms:
         user += (
             "\n\nIMPORTANT: a previous attempt used forbidden term(s): "

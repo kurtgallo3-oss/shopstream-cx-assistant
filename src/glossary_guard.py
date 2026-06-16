@@ -94,17 +94,24 @@ def validate(text: str, merchant_tier: str | None = None) -> dict:
             # (a) explicit wrong-availability claims are affirmatively FALSE statements
             #     (this is the Example-3 failure mode), so they count as VIOLATIONS — the
             #     pipeline will regenerate / withhold rather than ship a fake upsell.
+            #     We skip NEGATED mentions ("v2 is NOT Enterprise-only") so a correct,
+            #     reassuring sentence isn't withheld as if it were the hallucination.
             for wrong in spec.get("wrong_claims", []):
-                if wrong.lower() in low:
-                    avail = ", ".join(spec.get("available_tiers", []))
-                    violations.append({
-                        "type": "tier_contradiction",
-                        "term": wrong,
-                        "why": spec.get("common_error",
-                                        f"{feature} availability misstated") + f" (available: {avail}).",
-                        "match": wrong,
-                    })
-                    break
+                pos = low.find(wrong.lower())
+                if pos == -1:
+                    continue
+                window = low[max(0, pos - 18):pos]
+                if any(neg in window for neg in (" not ", "never", "n't", "no ")):
+                    continue  # negated => the text is actually CORRECTING the myth
+                avail = ", ".join(spec.get("available_tiers", []))
+                violations.append({
+                    "type": "tier_contradiction",
+                    "term": wrong,
+                    "why": spec.get("common_error",
+                                    f"{feature} availability misstated") + f" (available: {avail}).",
+                    "match": wrong,
+                })
+                break
 
     # (b) If we KNOW the merchant tier, flag any restricted feature mentioned that is
     #     not available on that tier.

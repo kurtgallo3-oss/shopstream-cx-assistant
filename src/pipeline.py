@@ -21,14 +21,56 @@ Design notes you can defend live:
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 
 from . import config
+from . import merchant as merchant_store
+from . import feedback
 from .confidence import assess
 from .generate import generate_draft, AnthropicLLMClient, LLMClient
 from .glossary_guard import validate
 from .redact import redact, redaction_summary
 from .retrieve import get_index, classify_category, retrieve
+
+_DOLLAR = re.compile(r"\$\s?([\d,]+(?:\.\d{1,2})?)")
+
+
+def _max_dollar(text: str) -> float:
+    """Largest $ amount mentioned in the ticket (0 if none). Used by magnitude rules."""
+    vals = []
+    for m in _DOLLAR.findall(text or ""):
+        try:
+            vals.append(float(m.replace(",", "")))
+        except ValueError:
+            pass
+    return max(vals) if vals else 0.0
+
+
+def _magnitude_flags(text: str, category: str, is_top50: bool) -> list[dict]:
+    """Money has thresholds that similarity ignores. Encodes the packet's dollar rules."""
+    flags: list[dict] = []
+    amt = _max_dollar(text)
+    if category in config.FINANCIAL_CATEGORIES and amt:
+        if amt >= config.MAGNITUDE["finance_review_usd"]:
+            flags.append({"rule": "finance_review",
+                          "detail": f"${amt:,.0f} ≥ ${config.MAGNITUDE['finance_review_usd']:,} — loop Finance (Anika) regardless of cause."})
+        if is_top50 and amt >= config.MAGNITUDE["top50_recon_usd"]:
+            flags.append({"rule": "top50_recon",
+                          "detail": f"Top-50 reconciliation of ${amt:,.0f} — escalate immediately."})
+    return flags
+
+
+def _clarify_question(tier_conditional: bool, tier_known: bool, margin: float, category: str, band: str) -> str | None:
+    """One short question — only when a decision-changing fact is genuinely unknown. The AI
+    asks instead of assuming (and only when it would actually change the answer)."""
+    if band == "SOLID":
+        return None
+    if tier_conditional and not tier_known:
+        return "Quick check — which plan tier is this merchant on? (so I don't assume)"
+    if margin < config.CONFIDENCE["ambiguous_margin"]:
+        return f"Quick check — is this really {category.replace('_', ' ')}, or something adjacent? One word is fine."
+    return None
 
 # Categories whose correct answer typically depends on the merchant's plan tier.
 TIER_CONDITIONAL_CATEGORIES = {"order_routing_issue", "billing_question", "feature_product_question"}
@@ -132,6 +174,7 @@ def handle_ticket(
     merchant_tier: str | None = None,
     merchant_name: str | None = None,
     sales_channel: str | None = None,
+    merchant_id: str | None = None,
     llm: LLMClient | None = None,
     index=None,
 ) -> dict:
@@ -139,24 +182,47 @@ def handle_ticket(
     glossary = load_glossary()
     index = index or get_index()
 
-    # 1) Classify (centroid + margin) and retrieve (tickets + KB).
+    # 0) Merchant memory — the single source of truth. When we know who the ticket is from,
+    #    read their profile (tier/integration) and query THEIR OWN history first.
+    profile = merchant_store.get_profile(merchant_id)
+    if profile:
+        merchant_tier = merchant_tier or profile.get("tier")            # we KNOW it — no assuming
+        sales_channel = sales_channel or (profile.get("channels") or [None])[0]
+    own_history = merchant_store.relevant_history(merchant_id, text, k=3)
+
+    # 1) Classify (centroid + margin) and retrieve (global tickets + KB). Senior-rep notes
+    #    are pulled by the resolved category.
     classification = classify_category(text, index)
     retrieval = retrieve(text, index, config.CONFIDENCE["top_k"])
     category = _decide_category(retrieval, classification)
     margin = float(classification.get("margin", 0.0))
+    senior = merchant_store.senior_notes_for(category)
 
     is_top50 = merchant_tier == config.TOP_50_TIER
     tier_known = merchant_tier in config.KNOWN_TIERS
 
-    # 2) Redact everything that will cross the API boundary.
+    # 2) Redact everything that will cross the API boundary (ticket, global snippets, and
+    #    the merchant's own history).
     clean_ticket, clean_retrieval, rmap = _redact_for_llm(text, retrieval)
+    clean_history = []
+    for _m in own_history:
+        c = dict(_m)
+        c["resolution"], _mm = redact(_m.get("resolution", ""))
+        rmap.update(_mm)
+        clean_history.append(c)
 
-    # 3) Generate a cited draft from the redacted sources only.
+    # 3) Generate a cited draft from the redacted sources only (incl. memory + senior notes).
     client = llm or AnthropicLLMClient()
-    draft = generate_draft(
-        ticket_text=clean_ticket, retrieval=clean_retrieval, category=category,
-        glossary=glossary, merchant_tier=merchant_tier, sales_channel=sales_channel, llm=client,
-    )
+
+    def _gen(avoid=None):
+        return generate_draft(
+            ticket_text=clean_ticket, retrieval=clean_retrieval, category=category,
+            glossary=glossary, merchant_tier=merchant_tier, sales_channel=sales_channel,
+            merchant_memory=profile, merchant_history=clean_history, senior_notes=senior,
+            llm=client, avoid_terms=avoid,
+        )
+
+    draft = _gen()
 
     # 4) Glossary-guard the OUTPUT. Regenerate once on a violation; withhold if it persists.
     guard = validate(draft.get("body", ""), merchant_tier)
@@ -165,11 +231,7 @@ def handle_ticket(
     if not guard["ok"]:
         near_miss = True
         bad_terms = [v.get("term") or v.get("match") for v in guard["violations"]]
-        draft = generate_draft(
-            ticket_text=clean_ticket, retrieval=clean_retrieval, category=category,
-            glossary=glossary, merchant_tier=merchant_tier, sales_channel=sales_channel,
-            llm=client, avoid_terms=[t for t in bad_terms if t],
-        )
+        draft = _gen(avoid=[t for t in bad_terms if t])
         guard = validate(draft.get("body", ""), merchant_tier)
         if not guard["ok"]:
             body_withheld = True  # second attempt still hallucinated -> never show it
@@ -196,6 +258,16 @@ def handle_ticket(
     # A model refusal can only make us MORE conservative, never less.
     if draft.get("mode") == "insufficient" and band == "SOLID":
         band = "VERIFY"
+
+    # 5b) Magnitude rules — money has thresholds that similarity ignores.
+    threshold_flags = _magnitude_flags(text, category, is_top50)
+    if any(f["rule"] == "finance_review" for f in threshold_flags) and band == "SOLID":
+        band = "VERIFY"
+        conf["reasons"].append("Large dollar amount — verify and consider looping Finance (Anika) before closing.")
+    if any(f["rule"] == "top50_recon" for f in threshold_flags):
+        band = "ESCALATE"
+        conf["reasons"].append("Top-50 reconciliation over the threshold — escalate to Finance / Priya.")
+
     # If we withheld the body (guard tripped twice), we are refusing -> ESCALATE.
     if body_withheld:
         band = "ESCALATE"
@@ -204,6 +276,7 @@ def handle_ticket(
     escalate = band == "ESCALATE"
     target = _escalate_target(glossary, category, is_top50)
     whats_to_check = _build_checklist(draft, retrieval, tier_conditional, tier_known)
+    clarify = _clarify_question(tier_conditional, tier_known, margin, category, band)
 
     if escalate or body_withheld:
         mode = "checklist"
@@ -221,6 +294,12 @@ def handle_ticket(
         escalate_reason = None
         body = draft.get("body", "")
 
+    cited = set(draft.get("citations", []))
+    senior_used = [{"id": n["id"], "category": n["category"], "note": n["note"],
+                    "used": f"note:{n['id']}" in cited} for n in senior]
+    # Measured accuracy from the passive loop (distinct from grounding confidence).
+    accuracy = feedback.accuracy_by_category().get(category)
+
     return {
         "ticket_text": text,
         "category": category,
@@ -237,9 +316,17 @@ def handle_ticket(
         "escalate_target": target if (escalate or body_withheld) else None,
         "confidence_reasons": conf["reasons"],
         "signals": conf["signals"],
+        "confidence_score": round(conf["signals"]["top_sim"] * 100),
         "tier_conditional": tier_conditional,
         "merchant_tier": merchant_tier,
         "merchant_name": merchant_name,
+        "merchant_id": merchant_id,
+        "merchant_memory": profile,
+        "merchant_history": own_history,
+        "senior_notes": senior_used,
+        "clarify_question": clarify,
+        "threshold_flags": threshold_flags,
+        "accuracy": accuracy,
         "redaction": {"summary": redaction_summary(rmap), "count": len(rmap)},
         "guard": guard,
         "body_withheld": body_withheld,

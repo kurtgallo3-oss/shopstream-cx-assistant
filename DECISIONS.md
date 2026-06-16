@@ -22,6 +22,22 @@ to check") is a *success* state, not a failure. The whole `confidence.py` /
 `glossary_guard.py` layer exists to make refusal the default whenever grounding is
 thin.
 
+Two v2 judgment calls extend the same trust posture. **Merchant memory** — when a
+ticket carries a `merchant_id`, the tool reads that account's profile (built from
+the corpus) so the tier and integration are *known* rather than assumed, and it
+queries the merchant's **own** past tickets first (`[mem:…]` sources) before the
+global corpus. Assuming a tier was a direct path to the old tool's
+tier-conditional mistakes; reading it removes that class of error, and answering
+from a merchant's own history is both more relevant and more defensible. I kept
+*live* account state out (see the cuts below) — the profile is derived from
+tickets we already have, not a new data feed. **Magnitude rules** — retrieval
+matches on similarity, but money has thresholds similarity is blind to (a recon
+ticket reads the same at $40 or $80k). So `config.MAGNITUDE` encodes the packet's
+dollar rules and applies them *after* the signal-based band: a gap ≥ $5K
+downgrades SOLID→VERIFY and loops Finance; a top-50 reconciliation ≥ $1K forces
+ESCALATE. It is a small amount of deterministic policy guarding a failure the
+similarity math cannot see on its own.
+
 **2. The wedge.** I scoped the MVP to categories 1–6 (~74% of volume), which are
 both high-frequency and high-ground-truth. Grounding the wedge well beats
 grounding all twelve poorly. Out-of-wedge tickets are still classified and
@@ -59,10 +75,12 @@ constants — no logic changes.
 **What I deliberately did NOT build** (gold-plating is a failure signal):
 **auto-send** — a human is always in the loop; auto-send is how you ship a wrong
 answer to a merchant and lose the team for good. **Live merchant-account state** —
-no integration reading current plan/config/balances; it adds an access surface and
-a stale-data failure mode for marginal MVP value (the tool asks the rep to confirm
-tier when it matters). **Multi-language** — the corpus is English; solving a
-problem the team doesn't have yet. **The long tail** — six categories, grounded
+the per-merchant memory is derived from tickets we already hold; I drew the line
+at any *live* integration reading current plan/config/balances, which adds an
+access surface and a stale-data failure mode for marginal MVP value. The profile
+labels that live state an explicit placeholder, and the tool still asks the rep to
+confirm tier when it isn't already known from the corpus. **Multi-language** — the
+corpus is English; solving a problem the team doesn't have yet. **The long tail** — six categories, grounded
 well, over twelve done poorly. **A clever ML classifier** — a centroid + a
 similarity-weighted vote over nearest tickets is robust, debuggable, and good
 enough; the margin doubles as a free "is this region ambiguous?" signal.
@@ -99,6 +117,20 @@ Escalation-*after*-use is the highest-value signal: it pinpoints categories wher
 grounding is weak or a KB article has gone stale — turning the tool's own misses
 into a prioritized maintenance queue.
 
+Three v2 additions deepen the loop without adding any new ask of the rep. First,
+**measured accuracy** (`feedback.accuracy_by_category()`): the tool predicts a
+confidence band, and the same accept/edit/escalate actions tell us the *outcome*
+per category — accept/edit is right-enough, escalate is a miss. That gives Priya a
+measured number to set against the predicted one; a gap between them is exactly
+where a threshold needs retuning. Second, **per-merchant learnings**
+(`log_learning()`/`learnings_for()`): short, ticket-tagged notes that accrue on an
+account so the next rep starts ahead — separate from the interaction log, kept
+short and tagged. Third, **senior-note promotion**: the senior-rep notes are
+hand-seeded today, but the intended capture flow distills an accepted/escalated
+resolution into a tagged, citable note automatically — promoting tribal knowledge
+into grounded sources from the same signals we already collect. All three stay
+**passive and identity-free**: still no ratings, no surveys, no rep field.
+
 **What it deliberately does NOT capture, and why that boundary is the point:** no
 star ratings, no thumbs, no "was this helpful?" surveys, and **no rep identity** —
 the log has no user field. Two reasons. First, friction: a rating prompt costs the
@@ -114,7 +146,12 @@ you don't.
 ## c. What this becomes over six months
 
 The MVP is the seed of a system that compounds with use, and every step ties back
-to Priya's five metrics and the kill criterion.
+to Priya's five metrics and the kill criterion. Several items that were on this
+list in v1 are now **partially in**: merchant-scoped retrieval (the tool queries a
+merchant's own history first), senior-rep notes (citable, category-tagged), and
+per-merchant memory all ship in this version — derived from the corpus, with no
+live integration. What remains is the productionized arc below: turning those
+seeds into live data, automatic promotion, and self-tuning thresholds.
 
 - **The corpus compounds.** Every resolved ticket re-indexes, so retrieval gets
   denser exactly where the team works most. Acceptance and SOLID-rate rise as
@@ -126,10 +163,24 @@ to Priya's five metrics and the kill criterion.
   escalation-after-use signal turns staleness into a ranked backlog, so the KB
   improves where it actually hurts — pushing **escalation rate** down.
 - **Confidence thresholds auto-tune.** Today the `config.CONFIDENCE` knobs are
-  hand-calibrated. With a few weeks of behavioral data — especially
-  escalated-after-used on top-50 — the false-confidence signal becomes a feedback
-  loop that tunes the thresholds automatically, defending the **>2%/week kill
-  criterion** instead of relying on a human to notice drift.
+  hand-calibrated, but the tool already *measures* per-category accuracy from the
+  passive loop alongside the predicted band — so the gap that should drive tuning
+  is observable now. The next step closes the loop: a few weeks of behavioral data
+  (especially escalated-after-used on top-50, and any predicted-vs-measured
+  divergence) tunes the thresholds — and the magnitude dollar cutoffs —
+  automatically, defending the **>2%/week kill criterion** instead of relying on a
+  human to notice drift.
+- **Senior knowledge gets captured automatically.** The senior-rep notes are
+  hand-seeded for the MVP; the capture flow promotes them from the team's own work
+  — an accepted draft or a resolution written on an escalated ticket becomes a
+  short, category-tagged, citable note. Tribal knowledge stops walking out the door
+  and starts grounding answers, which raises SOLID-rate on exactly the cases that
+  used to force an escalation.
+- **Merchant memory goes live.** Today the per-merchant profile is derived from
+  the corpus and labels live account state a placeholder. The productionized
+  version reads current plan/config/balances from a ShopStream API — guarded the
+  same way (a known tier from a live source still beats a guess), with staleness
+  flags so the tool never trusts a feed it can't date.
 - **The wedge expands category-by-category.** As grounding proves out (rising
   acceptance, low false-confidence, edit-ratios trending toward 1.0 in a
   category), I promote the next category into the confident wedge. Expansion is
@@ -141,9 +192,11 @@ to Priya's five metrics and the kill criterion.
   hosted API; the VPC model removes the boundary entirely.
 - **It meets reps where they already are.** A **Zendesk-native surface** (the
   team's primary channel) makes the assistant zero-*extra*-effort — the draft and
-  band appear inline on the ticket the rep already has open. That is the final
-  unlock for adoption breadth, because the lowest-friction tool is the one you
-  never have to leave your workflow to use.
+  band appear inline on the ticket the rep already has open. This is honestly
+  **cut from the MVP**: today the surface is a standalone Streamlit app, and a real
+  Zendesk integration is a placeholder, not built. But it is the final unlock for
+  adoption breadth, because the lowest-friction tool is the one you never have to
+  leave your workflow to use.
 
 The arc is consistent throughout: earn trust on a narrow, well-grounded wedge;
 instrument it so the team's normal work quietly teaches it; expand only as the
