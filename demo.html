@@ -43,7 +43,10 @@ header h1{font-size:18px;font-weight:600;margin:0;letter-spacing:-.01em}
 .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--surface);color:var(--muted);border:1px solid var(--border)}
 .blurb{font-size:15px;line-height:1.65;background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:16px 18px}
 .reason{font-size:13px;line-height:1.6;color:var(--muted);background:var(--surface);border-left:3px solid var(--accent);border-radius:0 9px 9px 0;padding:12px 14px}
-.xcheck{font-size:13px;font-weight:600;margin-top:14px;display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:9px}
+.xcheck{font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:9px}
+.trust{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.lock{cursor:help;font-size:14px;line-height:1}
+.note{width:100%;min-height:56px;font:inherit;font-size:13px;padding:9px 11px;border:1px solid var(--border2);border-radius:9px;background:var(--bg);color:var(--text);resize:vertical}
 .callout{background:var(--esc-bg);color:var(--esc-fg);border-radius:11px;padding:14px 16px;font-weight:600;font-size:14px}
 .cite{font-family:var(--mono);font-size:12px;padding:3px 9px;border-radius:7px;background:var(--info-bg);color:var(--info-fg);cursor:pointer;border:none;transition:filter .12s}.cite:hover{filter:brightness(.95)}
 .q{background:var(--info-bg);color:var(--info-fg);border-radius:10px;padding:10px 13px;margin-top:12px;font-size:13px;line-height:1.5}
@@ -109,14 +112,14 @@ function recommendation(d){var b=BAND[d.band];var h='<div class="phead">AI Recom
    h+='<div class="label">What to check in the meantime</div>'+d.check.map(function(x){return '<div style="font-size:13px;margin-top:6px;display:flex;gap:8px"><span style="color:var(--hint)">•</span><span>'+e(clean(x))+'</span></div>'}).join("");
  }
  if(d.reasoning)h+='<div class="label">Reasoning</div><div class="reason">'+e(d.reasoning)+'</div>';
- var co=d.corroboration;
- if(co&&co.status==="corroborated")h+='<div class="xcheck" style="background:var(--solid-bg);color:var(--solid-fg)">✓ Cross-checked by '+co.count+' independent source'+(co.count===1?'':'s')+'</div>';
- else if(co&&co.status==="single_source")h+='<div class="xcheck" style="background:var(--verify-bg);color:var(--verify-fg)">⚠ Single-source — no other reference corroborates yet; verify</div>';
- if(d.clarify)h+='<div class="q"><b>AI asks (no assuming):</b> '+e(d.clarify)+'</div>';
- h+='<div style="font-size:12px;color:var(--muted);margin-top:12px">🔒 '+(d.redaction>0?("scrubbed "+d.redaction+" PII item(s) before the API call"):"no identity/financial PII detected before the API call")+'</div>';
- h+='<details style="margin-top:8px"><summary style="font-size:12px">why this confidence</summary>'+d.reasons.map(function(r){return '<div style="font-size:12px;color:var(--muted);margin-top:5px">— '+e(r)+'</div>'}).join("")+(d.is_example&&d.checks?evalrow(d.checks):"")+'</details>';
+ var co=d.corroboration;var xc='';
+ if(co&&co.status==="corroborated")xc='<span class="xcheck" style="background:var(--solid-bg);color:var(--solid-fg)">✓ Cross-checked by '+co.count+' independent source'+(co.count===1?'':'s')+'</span>';
+ else if(co&&co.status==="single_source")xc='<span class="xcheck" style="background:var(--verify-bg);color:var(--verify-fg)">⚠ Single-source — verify</span>';
+ var lt=d.redaction>0?("Redaction · scrubbed "+d.redaction+" PII item(s) before the API call"):"Redaction · no identity/financial PII detected before the API call";
+ h+='<div class="trust">'+xc+'<span class="lock" tabindex="0" title="'+lt+'" aria-label="'+lt+'">🔒</span></div>';
+ if(d.clarify)h+='<div class="q"><b>AI asks:</b> '+e(d.clarify)+'<div class="notebox" style="margin-top:9px"><button class="btn" style="font:500 12px var(--sans);padding:5px 11px" onclick="addnote(this)">+ Add a note</button></div></div>';
+ h+='<details style="margin-top:12px"><summary style="font-size:12px">why this confidence</summary>'+d.reasons.map(function(r){return '<div style="font-size:12px;color:var(--muted);margin-top:5px">— '+e(r)+'</div>'}).join("")+(d.is_example&&d.checks?evalrow(d.checks):"")+'</details>';
  h+='<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn pri" onclick="act(\'a\')">Copy</button><button class="btn" onclick="act(\'e\')">Edit</button><button class="btn warn" onclick="act(\'x\')">Elevate</button><span id="st" style="font-size:12px;color:var(--solid-fg)"></span></div>';
- h+='<div style="font-size:11px;color:var(--hint);margin-top:7px">copy / edit / elevate are the only feedback signal — passive, anonymous, no ratings, no per-rep tracking</div>';
  return h+'</div>';}
 function evalrow(k){function ci(ok,l){return '<span class="chk" style="color:var('+(ok?'--solid-fg':'--esc-fg')+')">'+(ok?'✓':'✗')+' '+l+'</span>'}
  return '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px"><div class="meta" style="margin-bottom:6px">eval vs the old tool</div>'+ci(k.a,"no forbidden term")+ci(k.b,"avoids hallucination")+ci(k.c,"escalates when required")+ci(k.d,"cited or escalated")+'</div>';}
@@ -138,5 +141,7 @@ function sel(n){CUR=n;inbox();
  document.getElementById("sources").innerHTML=sources(DATA[n]);}
 function hot(sid){var el=document.getElementById("src-"+sid);if(el){el.classList.add("hot");el.scrollIntoView({behavior:"smooth",block:"center"});setTimeout(function(){el.classList.remove("hot")},1600);}}
 function act(a){var st=document.getElementById("st");if(st)st.textContent={a:"copied · signal logged: used_draft",e:"signal logged: edited_then_sent (+ edit-distance)",x:"signal logged: escalated"}[a];}
+function addnote(btn){var box=btn.parentNode;box.innerHTML='<textarea class="note" placeholder="Note for this merchant’s file — visible to the team next time…"></textarea><div style="margin-top:6px"><button class="btn pri" style="font:500 12px var(--sans);padding:5px 11px" onclick="savenote(this)">Save note</button></div>';var t=box.querySelector("textarea");if(t)t.focus();}
+function savenote(btn){var box=btn.closest(".notebox");var t=box.querySelector("textarea");var v=(t&&t.value||"").trim();box.innerHTML='<span style="font-size:12px;color:var(--solid-fg)">✓ Saved to this merchant’s file for next time'+(v?': “'+e(v)+'”':'')+'</span>';}
 sel(0);
 </script></body></html>
